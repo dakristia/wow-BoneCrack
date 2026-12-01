@@ -370,7 +370,7 @@ local function onAddonMessage(prefix, text, _, sender)
         end
     end
     if echo then
-        log("skipped own", text)
+        log("skipped own", text, "echoed from", sender)
         return
     end
     if details then
