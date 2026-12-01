@@ -55,6 +55,10 @@ local TIER_MEDIUM_AIR = 2.6
 -- The details message and the plain "fell" arrive back to back on one channel, so a plain "fell" this
 -- soon after a details message from the same sender is the same fall and is ignored.
 local DETAILS_WINDOW = 1.0
+-- WoW sends a party message back to its sender, and the sender's name in that echo may not match
+-- UnitName("player"). So the client remembers what it sent and skips an incoming message with the same
+-- text. An echo can lag, and a sent message older than this many seconds is no longer treated as ours.
+local SELF_ECHO_WINDOW = 5
 
 local lastPlayed = {}
 local recent = {}
@@ -71,6 +75,7 @@ local heights = {}
 local secretLogged = {}
 local lastDetails = {}
 local pendingInfo = nil
+local sent = {}
 
 local function readable(value)
     -- The Midnight client can hand addons secret values, which cannot be compared.
@@ -137,6 +142,14 @@ end
 
 ns.log = log
 
+-- Lists the messages this client sent, so tests can read their text and time.
+ns.sent = sent
+
+-- Empties the list of sent messages. Only the tests call this.
+function ns.resetSent()
+    for i = #sent, 1, -1 do sent[i] = nil end
+end
+
 local function soundSetting(key)
     if type(BoneCrackSettings) ~= "table" or BoneCrackSettings[key] == nil then return SOUND_DEFAULTS[key] end
     return BoneCrackSettings[key]
@@ -159,7 +172,10 @@ local function play(who, force)
     if not force then
         local scope = soundSetting("cooldownScope") == "group" and "group" or (who or "player")
         local last = lastPlayed[scope]
-        if last and now - last < soundSetting("cooldown") then return end
+        if last and now - last < soundSetting("cooldown") then
+            log("skipped play", who, "because of the cooldown")
+            return
+        end
         local cap = soundSetting("cap")
         if cap > 0 then
             local kept = {}
@@ -167,12 +183,16 @@ local function play(who, force)
                 if now - t < CAP_WINDOW then kept[#kept + 1] = t end
             end
             recent = kept
-            if #recent >= cap then return end
+            if #recent >= cap then
+                log("skipped play", who, "because of the cap")
+                return
+            end
         end
         lastPlayed[scope] = now
     end
     recent[#recent + 1] = now
     local volume = volumeStep(tonumber(soundSetting("volume")) or 100)
+    log("play", who, force and "forced" or "", "volume", volume)
     PlaySoundFile(volume == 100 and SOUND or (VOLUME_PATH .. volume .. ".ogg"), soundSetting("channel"))
 end
 
@@ -187,7 +207,11 @@ local function broadcast(info)
     local channel = IsInRaid() and "RAID" or "PARTY"
     -- Messages on one channel arrive in order, so the details come before the plain "fell" that an
     -- old client waits for.
-    local details = C_ChatInfo.SendAddonMessage(PREFIX, ns.encodeFall(info), channel)
+    -- The echo can arrive before SendAddonMessage returns, so each text goes on the list first.
+    local text = ns.encodeFall(info)
+    sent[#sent + 1] = { text = text, time = GetTime() }
+    local details = C_ChatInfo.SendAddonMessage(PREFIX, text, channel)
+    sent[#sent + 1] = { text = "fell", time = GetTime() }
     local result = C_ChatInfo.SendAddonMessage(PREFIX, "fell", channel)
     log("sent fall to", channel, "results", details, result)
 end
@@ -329,10 +353,26 @@ local function onAddonMessage(prefix, text, _, sender)
     local details = text:sub(1, 6) == "fell2:"
     if text ~= "fell" and not details then return end
     if not readable(sender) then return end
-    -- The sender hears its own message too, and already played the sound.
-    local me = UnitName("player")
-    if readable(me) and Ambiguate(sender, "none") == me then return end
     local now = GetTime()
+    -- The sender hears its own message too, and already played the sound. The sender's name in the echo
+    -- is not reliable, so a message with the same text as one this client just sent is the echo.
+    local kept = {}
+    for _, entry in ipairs(sent) do
+        if now - entry.time <= SELF_ECHO_WINDOW then kept[#kept + 1] = entry end
+    end
+    for i = #sent, 1, -1 do sent[i] = nil end
+    local echo = false
+    for _, entry in ipairs(kept) do
+        if not echo and entry.text == text then
+            echo = true
+        else
+            sent[#sent + 1] = entry
+        end
+    end
+    if echo then
+        log("skipped own", text)
+        return
+    end
     if details then
         local info = ns.decodeFall(text)
         if not info then return end

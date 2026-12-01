@@ -203,13 +203,13 @@ local function unitForName(name)
     if name == "player" or name:match("^party%d$") or name:match("^raid%d+$") then
         return UnitExists(name) and name or nil
     end
-    local short = Ambiguate(name, "none")
     local prefix, count = "party", GetNumSubgroupMembers()
     if IsInRaid() then prefix, count = "raid", GetNumGroupMembers() end
     for i = 1, count do
         local unit = prefix .. i
-        local n = GetUnitName(unit, true)
-        if ns.readable(n) and n and (n == name or Ambiguate(n, "none") == short) then return unit end
+        -- The sender's name in an addon message is compared as it is, without any name parsing.
+        local full, plain = GetUnitName(unit, true), UnitName(unit)
+        if (ns.readable(full) and full == name) or (ns.readable(plain) and plain == name) then return unit end
     end
 end
 

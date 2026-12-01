@@ -327,6 +327,7 @@ local function runAll()
         -- Runs a hidden-health 2.0s fall with the group and chat APIs stubbed. Returns the recorded
         -- plays and the addon messages that were sent.
         local function fallInGroup(opts)
+            ns.resetSent()
             local sent = {}
             local chat = C_ChatInfo
             local originals = {
@@ -416,19 +417,13 @@ local function runAll()
             local args = { ... }
             return record(function()
                 withLaterClock(function()
-                    -- wowless has no real Ambiguate, so this strips the realm like a same-realm "none" does.
-                    withStubs({
-                        Ambiguate = function(name) return (name:gsub("%-.*$", "")) end,
-                        UnitName = function(unit) if unit == "player" then return "Me" end end,
-                    }, function()
-                        frame:GetScript("OnEvent")(frame, "CHAT_MSG_ADDON", unpack(args))
-                    end)
+                    frame:GetScript("OnEvent")(frame, "CHAT_MSG_ADDON", unpack(args))
                 end)
             end)
         end
 
         run("fall message from a group member plays the sound", function()
-            local calls = receive("BoneCrack", "fell", "PARTY", "Friend-Realm")
+            local calls = receive("BoneCrack", "fell", "PARTY", "Friend Second")
             check(#calls == 1, "expected 1 play, got " .. #calls)
             check(isBoneCrack(calls[1].path), "unexpected path " .. tostring(calls[1].path))
         end)
@@ -442,14 +437,9 @@ local function runAll()
             local ok, calls = pcall(function()
                 return record(function()
                     withLaterClock(function()
-                        withStubs({
-                            Ambiguate = function(name) return (name:gsub("%-.*$", "")) end,
-                            UnitName = function(unit) if unit == "player" then return "Me" end end,
-                        }, function()
-                            for _, m in ipairs(messages) do
-                                frame:GetScript("OnEvent")(frame, "CHAT_MSG_ADDON", "BoneCrack", m[1], "PARTY", m[2])
-                            end
-                        end)
+                        for _, m in ipairs(messages) do
+                            frame:GetScript("OnEvent")(frame, "CHAT_MSG_ADDON", "BoneCrack", m[1], "PARTY", m[2])
+                        end
                     end)
                 end)
             end)
@@ -459,38 +449,67 @@ local function runAll()
         end
 
         run("details then fell from a new client plays once", function()
-            local calls = receiveAll({ { "fell2:0.250:2.10:0:1", "New-Realm" }, { "fell", "New-Realm" } })
+            local calls = receiveAll({ { "fell2:0.250:2.10:0:1", "New Second" }, { "fell", "New Second" } })
             check(#calls == 1, "expected 1 play, got " .. #calls)
         end)
 
         run("a lone fell from an old client plays and calls no onFall", function()
-            local calls, falls = receiveAll({ { "fell", "Old-Realm" } })
+            local calls, falls = receiveAll({ { "fell", "Old Second" } })
             check(#calls == 1, "expected 1 play, got " .. #calls)
             check(#falls == 0, "expected 0 onFall calls, got " .. #falls)
         end)
 
         run("details message calls onFall with the sender and decoded info", function()
-            local calls, falls = receiveAll({ { "fell2:0.250:2.10:1:1", "New-Realm" } })
+            local calls, falls = receiveAll({ { "fell2:0.250:2.10:1:1", "New Second" } })
             check(#calls == 1, "expected 1 play, got " .. #calls)
             check(#falls == 1, "expected 1 onFall call, got " .. #falls)
-            check(falls[1].who == "New-Realm", "unexpected who " .. tostring(falls[1].who))
+            check(falls[1].who == "New Second", "unexpected who " .. tostring(falls[1].who))
             check(falls[1].info.loss == 0.25 and falls[1].info.air == 2.1, "unexpected loss or air")
             check(falls[1].info.dead == true and falls[1].info.map == 1, "unexpected dead or map")
         end)
 
         run("malformed details message stays silent", function()
-            local calls, falls = receiveAll({ { "fell2:x:y:z:w", "New-Realm" } })
+            local calls, falls = receiveAll({ { "fell2:x:y:z:w", "New Second" } })
             check(#calls == 0, "expected 0 plays, got " .. #calls)
             check(#falls == 0, "expected 0 onFall calls, got " .. #falls)
         end)
 
-        run("fall message from the player's own name stays silent", function()
-            local calls = receive("BoneCrack", "fell", "PARTY", "Me-Realm")
-            check(#calls == 0, "expected 0 plays, got " .. #calls)
+        -- Delivers the given texts from one sender, one second after the last message this client sent
+        -- (or after it by `delay` seconds), like the echo that WoW sends back. Returns the recorded plays.
+        local function echoOf(texts, sender, delay)
+            local at = ns.sent[#ns.sent].time + (delay or 1)
+            return record(function()
+                withStubs({ GetTime = function() return at end }, function()
+                    for _, text in ipairs(texts) do
+                        frame:GetScript("OnEvent")(frame, "CHAT_MSG_ADDON", "BoneCrack", text, "PARTY", sender)
+                    end
+                end)
+            end)
+        end
+
+        run("own fall in a group stays at one play when the echo arrives under another name", function()
+            local calls, sent = fallInGroup({ group = true })
+            local echo = echoOf({ sent[1].text, sent[2].text }, "Her Surname")
+            check(#calls + #echo == 1, "expected 1 play in total, got " .. (#calls + #echo))
+            ns.resetSent()
+        end)
+
+        run("a fall message with other text still plays after an own fall", function()
+            fallInGroup({ group = true })
+            local echo = echoOf({ "fell2:0.250:2.10:0:1" }, "Friend Second")
+            check(#echo == 1, "expected 1 play, got " .. #echo)
+            ns.resetSent()
+        end)
+
+        run("an echo that arrives after the window plays", function()
+            local _, sent = fallInGroup({ group = true })
+            local echo = echoOf({ sent[2].text }, "Her Surname", 60)
+            check(#echo == 1, "expected 1 play, got " .. #echo)
+            ns.resetSent()
         end)
 
         run("addon message with another prefix stays silent", function()
-            local calls = receive("OtherAddon", "fell", "PARTY", "Friend-Realm")
+            local calls = receive("OtherAddon", "fell", "PARTY", "Friend Second")
             check(#calls == 0, "expected 0 plays, got " .. #calls)
         end)
 
@@ -749,7 +768,7 @@ local function runAll()
             local function send()
                 return record(function()
                     withLaterClock(function()
-                        handler(frame, "CHAT_MSG_ADDON", "BoneCrack", "fell", "PARTY", "Glue-Realm")
+                        handler(frame, "CHAT_MSG_ADDON", "BoneCrack", "fell", "PARTY", "Glue Second")
                     end)
                 end)
             end
@@ -794,57 +813,57 @@ local function runAll()
 
         run("per-person cooldown lets two senders play but blocks the same sender twice", function()
             local calls = sound({}, function(send, set, get)
-                send("Glue-Realm")
+                send("Glue Second")
                 set(get() + 0.1)
-                send("Paste-Realm")
+                send("Paste Second")
                 set(get() + 0.1)
-                send("Glue-Realm")
+                send("Glue Second")
             end)
             check(#calls == 2, "expected 2 plays, got " .. #calls)
         end)
 
         run("group cooldown skips a second sender inside the cooldown", function()
             local calls = sound({ cooldownScope = "group" }, function(send, set, get)
-                send("Glue-Realm")
+                send("Glue Second")
                 set(get() + 0.1)
-                send("Paste-Realm")
+                send("Paste Second")
             end)
             check(#calls == 1, "expected 1 play, got " .. #calls)
         end)
 
         run("cap of 2 skips the third play within a second", function()
             local calls = sound({ cooldown = 0, cap = 2 }, function(send, set, get)
-                send("A-Realm")
+                send("A Second")
                 set(get() + 0.1)
-                send("B-Realm")
+                send("B Second")
                 set(get() + 0.1)
-                send("C-Realm")
+                send("C Second")
                 set(get() + 1.0)
-                send("D-Realm")
+                send("D Second")
             end)
             check(#calls == 3, "expected 3 plays, got " .. #calls)
         end)
 
         run("cap 0 means unlimited", function()
             local calls = sound({ cooldown = 0, cap = 0 }, function(send)
-                for i = 1, 30 do send("P" .. i .. "-Realm") end
+                for i = 1, 30 do send("P" .. i .. " Second") end
             end)
             check(#calls == 30, "expected 30 plays, got " .. #calls)
         end)
 
         run("the channel setting is passed to PlaySoundFile", function()
-            local calls = sound({ channel = "SFX" }, function(send) send("Glue-Realm") end)
+            local calls = sound({ channel = "SFX" }, function(send) send("Glue Second") end)
             check(#calls == 1 and calls[1].channel == "SFX", "expected one play on SFX")
         end)
 
         run("the default volume plays the full-volume file", function()
-            local calls = sound({}, function(send) send("Glue-Realm") end)
+            local calls = sound({}, function(send) send("Glue Second") end)
             check(#calls == 1 and calls[1].path == "Interface\\AddOns\\BoneCrack\\bone-crack.ogg",
                 "expected bone-crack.ogg")
         end)
 
         run("volume 50 plays the pre-rendered 50 file", function()
-            local calls = sound({ volume = 50 }, function(send) send("Glue-Realm") end)
+            local calls = sound({ volume = 50 }, function(send) send("Glue Second") end)
             check(#calls == 1 and calls[1].path == "Interface\\AddOns\\BoneCrack\\media\\sound\\bone-crack-50.ogg",
                 "expected bone-crack-50.ogg")
         end)
