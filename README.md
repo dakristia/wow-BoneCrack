@@ -4,7 +4,7 @@ A WoW Forever addon that plays a bone-crack sound when you take fall damage.
 
 ## Install
 
-In WowUp, choose "Install from URL" and paste `https://github.com/dakristia/wow-BoneCrack`.
+Install BoneCrack from [CurseForge](https://www.curseforge.com/projects/1823372), or search for it in the CurseForge app or WowUp.
 
 ## How it works
 
