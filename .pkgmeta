@@ -2,4 +2,5 @@ package-as: BoneCrack
 
 ignore:
   - README.md
+  - AGENTS.md
   - tests
